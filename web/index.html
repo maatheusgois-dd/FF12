@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101517">
+    <title>FFXII PS2 Save Workshop</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./item-names.js" defer></script>
+    <script src="./ps2-memory-card.js" defer></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="./" aria-label="FFXII Save Workshop">
+          <span class="brand-mark" aria-hidden="true">XII</span>
+          <span class="brand-copy"><strong>IVALICE</strong><span>FIELD TOOLS</span></span>
+        </a>
+        <div class="platform-label">
+          <span class="platform-dot" aria-hidden="true"></span>
+          <span>FINAL FANTASY XII</span><span class="platform-divider">/</span><span>PLAYSTATION 2</span>
+        </div>
+        <div class="toolbar">
+          <input id="file-input" class="visually-hidden" type="file" accept=".psu,.ps2,.mcd,.mc2,.bin" aria-label="Choose a PS2 save or memory card image">
+          <button id="open-file" class="button button-secondary" type="button">Open file</button>
+          <button id="download-save" class="button button-primary" type="button" disabled>Download .PSU copy</button>
+        </div>
+      </header>
+
+      <main class="main-layout">
+        <aside class="side-panel" aria-label="Save status">
+          <div class="side-kicker">SAVE WORKSHOP <span>01</span></div>
+          <h1>FINAL<br>FANTASY<br><span>XII</span></h1>
+          <p class="side-subtitle">PS2 save editor</p>
+          <div class="side-rule"></div>
+          <div id="save-summary" class="save-summary hidden">
+            <div class="summary-label">OPEN FILE</div>
+            <div id="summary-filename" class="summary-value"></div>
+            <div class="summary-label summary-spaced">REGION / SAVE</div>
+            <div id="summary-region" class="summary-value summary-mono"></div>
+            <div id="summary-integrity" class="integrity-chip"></div>
+          </div>
+          <div class="local-note">
+            <span class="local-note-icon" aria-hidden="true">⌂</span>
+            <div><strong>Local processing</strong><p>Your file stays in this browser. Nothing is uploaded.</p></div>
+          </div>
+          <div class="side-footer">PS2 ORIGINAL · US<br>PSU SAVES · MEMORY CARDS</div>
+        </aside>
+
+        <section class="work-area">
+          <div id="notice" class="notice" role="status" aria-live="polite">
+            <span class="notice-mark" aria-hidden="true">i</span>
+            <p>Open an individual PSU save or a full PS2 memory card image. The app detects the format from the file contents.</p>
+          </div>
+
+          <section id="welcome" class="welcome">
+            <div class="welcome-index">01 <span>—</span> OPEN SAVE</div>
+            <h2>Your save stays<br>in your hands.</h2>
+            <p>Load a Final Fantasy XII EMS/PSU save to edit Gil, steps, play time, and attributes for the six main characters.</p>
+            <button id="welcome-open" class="button button-primary welcome-button" type="button">Choose file <span aria-hidden="true">↗</span></button>
+            <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Drop a PSU save or PS2 memory card image here">
+              <span class="drop-icon" aria-hidden="true">＋</span>
+              <span><strong>Drop a file here</strong><small>PSU save · PS2 / MCD / MC2 memory card</small></span>
+            </div>
+            <div class="welcome-footnote">This version supports original NTSC-U saves identified as BASLUS-20963.</div>
+          </section>
+
+          <section id="editor" class="editor hidden">
+            <div class="editor-heading">
+              <div><div class="section-kicker">SAVE DATA <span>/</span> <span id="current-file-label"></span></div><h2 id="panel-title">Overview</h2></div>
+              <div id="change-state" class="change-state">NO CHANGES</div>
+            </div>
+            <section id="memory-card-panel" class="memory-card-panel hidden" aria-label="Memory card save selection">
+              <div class="memory-card-meta">
+                <span class="section-kicker">FULL MEMORY CARD</span>
+                <strong id="card-summary"></strong>
+                <small id="card-free-space"></small>
+              </div>
+              <label class="card-save-picker" for="card-save-select">FINAL FANTASY XII SAVE
+                <select id="card-save-select"></select>
+              </label>
+            </section>
+            <nav class="tab-nav" aria-label="Editor sections">
+              <button class="tab-button is-active" type="button" data-tab="overview" aria-selected="true">Overview</button>
+              <button class="tab-button" type="button" data-tab="characters" aria-selected="false">Characters</button>
+              <button class="tab-button" type="button" data-tab="inventory" aria-selected="false">Inventory</button>
+              <button class="tab-button" type="button" data-tab="files" aria-selected="false">Integrity</button>
+            </nav>
+
+            <section id="panel-overview" class="tab-panel" aria-labelledby="panel-title">
+              <div class="section-intro">
+                <div><span class="section-kicker">JOURNEY PROGRESS</span><h3>General data</h3></div>
+                <p>Edit values here, then download a new save or memory card copy from the top bar.</p>
+              </div>
+              <div class="field-grid overview-grid" id="overview-fields"></div>
+              <div class="callout"><span class="callout-symbol" aria-hidden="true">✳</span><p>The game may recalculate derived attributes when loading or saving at the next save crystal.</p></div>
+            </section>
+
+            <section id="panel-characters" class="tab-panel hidden" aria-labelledby="panel-title">
+              <div class="section-intro">
+                <div><span class="section-kicker">PARTY</span><h3>Characters</h3></div>
+                <p>Edit values stored in the save file. Limits follow the size of each field.</p>
+              </div>
+              <div class="character-layout">
+                <div id="character-list" class="character-list" role="tablist" aria-label="Choose a character"></div>
+                <div class="character-sheet">
+                  <div class="character-sheet-heading">
+                  <div><span class="section-kicker">ATTRIBUTES</span><h4 id="character-name"></h4></div>
+                    <span id="character-index" class="character-index"></span>
+                  </div>
+                  <div id="character-fields"></div>
+                </div>
+              </div>
+            </section>
+
+            <section id="panel-inventory" class="tab-panel hidden" aria-labelledby="panel-title">
+              <div class="section-intro">
+                <div><span class="section-kicker">SAVE ITEMS</span><h3>Inventory</h3></div>
+                <p>Search the catalog by item name or PS2 ID, then choose a quantity to add or update.</p>
+              </div>
+              <div class="inventory-card">
+                <div class="inventory-toolbar">
+                  <label class="inventory-category-label" for="inventory-category">Category</label>
+                  <select id="inventory-category" class="inventory-category-select" aria-label="Inventory category">
+                    <option value="consumables">Consumables</option>
+                    <option value="weapons">Weapons</option>
+                    <option value="armor">Armor &amp; shields</option>
+                    <option value="accessories">Accessories</option>
+                    <option value="ammo">Ammunition</option>
+                    <option value="loot">Loot</option>
+                  </select>
+                  <label class="inventory-filter" for="inventory-search">Search name or ID
+                    <input id="inventory-search" type="search" inputmode="search" placeholder="e.g. Potion or 0100" autocomplete="off">
+                  </label>
+                  <span id="inventory-summary" class="inventory-summary" role="status"></span>
+                </div>
+                <form id="inventory-add-form" class="inventory-add-form">
+                  <label class="inventory-field" for="inventory-catalog-search">Find in catalog <span>(name or ID)</span>
+                    <input id="inventory-catalog-search" type="search" inputmode="search" placeholder="e.g. Zodiac Spear" autocomplete="off">
+                  </label>
+                  <label class="inventory-field" for="inventory-item-id">Catalog item <span>(name · PS2 ID)</span>
+                    <select id="inventory-item-id" required>
+                      <option value="">Choose an item...</option>
+                    </select>
+                  </label>
+                  <label class="inventory-field" for="inventory-item-quantity">Quantity
+                    <input id="inventory-item-quantity" type="number" min="1" max="99" step="1" value="1" required>
+                  </label>
+                  <button id="inventory-add" class="button button-primary" type="submit">Add or update</button>
+                </form>
+                <p id="inventory-name-preview" class="inventory-name-preview" role="status">Choose an item from the catalog; its PS2 ID appears beside the name.</p>
+                <p class="inventory-help">Top-tier picks appear first in each category, followed by the full catalog. Adding an item uses a free slot, updates the category total, and preserves equipment markers.</p>
+                <div id="inventory-list" class="inventory-list" aria-live="polite"></div>
+              </div>
+            </section>
+
+            <section id="panel-files" class="tab-panel hidden" aria-labelledby="panel-title">
+              <div class="section-intro">
+                <div><span class="section-kicker">LOCAL FILE</span><h3>Format and integrity</h3></div>
+                <p id="integrity-description">The app checks the save checksum and keeps the original file unchanged.</p>
+              </div>
+              <div class="integrity-card">
+                <div class="integrity-card-heading">
+                <div><span class="section-kicker">SOURCE</span><h4 id="container-title">EMS / PSU</h4></div>
+                  <span id="checksum-badge" class="checksum-badge"></span>
+                </div>
+                <dl id="archive-details" class="details-grid"></dl>
+                <div class="file-list-heading"><span>FILES IN SAVE</span><span>SIZE</span></div>
+                <ul id="archive-files" class="archive-files"></ul>
+              </div>
+              <p id="integrity-footnote" class="integrity-footnote">The original file on disk is never overwritten. Your browser downloads a new copy.</p>
+            </section>
+          </section>
+        </section>
+      </main>
+
+      <footer class="app-footer">
+        <span>FFXII SAVE WORKSHOP</span>
+        <span>NO DEPENDENCIES · WORKS OFFLINE · ALL DATA STAYS IN YOUR BROWSER</span>
+        <a class="app-footer-link" href="./THIRD_PARTY_NOTICES.md">Third-party notices</a>
+      </footer>
+    </div>
+  </body>
+</html>
