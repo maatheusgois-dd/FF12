@@ -73,9 +73,14 @@ const CHARACTERS = [
   { id: "penelo", name: "Penelo", offsets: [0x2c9d, 0x2c68, 0x2c6c, 0x2b24, 0x2b00, 0x2ae4, 0x2b28, 0x2b04, 0x2ae8, 0x2b06, 0x2aee, 0x2b07, 0x2af2, 0x2b08, 0x2af6, 0x2b09, 0x2afa, 0x2b0a, 0x2b0b, 0x2b0c, 0x2b11] }
 ];
 
-const state = { save: null, selectedCharacter: "vaan", card: null, cardSaves: [], sourceFile: null };
+const state = { save: null, selectedCharacter: "vaan", card: null, cardSaves: [], cardDirectories: [], sourceFile: null };
 const el = {
   fileInput: document.getElementById("file-input"),
+  importPsuInput: document.getElementById("import-psu-input"),
+  importPsuButton: document.getElementById("import-psu"),
+  cardDownload: document.getElementById("download-card"),
+  cardList: document.getElementById("memory-card-list"),
+  cardListSummary: document.getElementById("memory-card-list-summary"),
   openFile: document.getElementById("open-file"),
   welcomeOpen: document.getElementById("welcome-open"),
   download: document.getElementById("download-save"),
@@ -147,6 +152,7 @@ function readEntry(bytes, offset) {
   if (end < 0) end = nameBytes.length;
   return {
     offset: offset,
+    raw: bytes.slice(offset, offset + ENTRY_SIZE),
     mode: readUInt(bytes, offset, 2),
     length: readUInt(bytes, offset + 4, 4),
     name: new TextDecoder("utf-8").decode(nameBytes.subarray(0, end))
@@ -175,13 +181,16 @@ function parseEmsArchive(bytes) {
     }
     cursor += ENTRY_SIZE;
     if (entry.length > bytes.length - cursor) throw new Error("A directory entry points past the end of the PSU file.");
-    files.push({ name: entry.name, size: entry.length, entryOffset: entry.offset, dataOffset: cursor });
+    files.push({
+      name: entry.name, size: entry.length, mode: entry.mode, raw: entry.raw, sourceEntry: entry,
+      entryOffset: entry.offset, dataOffset: cursor
+    });
     cursor += Math.ceil(entry.length / CLUSTER_SIZE) * CLUSTER_SIZE;
   }
   if (cursor > bytes.length || bytes.length - cursor >= CLUSTER_SIZE) {
     throw new Error("The PSU directory is incomplete or has an inconsistent size.");
   }
-  return { root: root, files: files };
+  return { root: root, dot: dot, dotdot: dotdot, files: files };
 }
 
 function crc32(bytes, start, end) {
@@ -210,8 +219,10 @@ function inspectGameSave(bytes, entry) {
 
 function parseSave(bytes, file) {
   const archive = parseEmsArchive(bytes);
-  const gameFile = archive.files.find(function (entry) { return entry.name === archive.root.name; });
-  if (!gameFile || !gameFile.name.startsWith(GAME_PREFIX)) {
+  const gameFile = archive.files.find(function (entry) {
+    return entry.name === archive.root.name && entry.name.startsWith(GAME_PREFIX);
+  }) || archive.files.find(function (entry) { return entry.name.startsWith(GAME_PREFIX); });
+  if (!gameFile) {
     throw new Error("This PSU does not contain an original NTSC-U Final Fantasy XII save (BASLUS-20963).");
   }
   const checksum = inspectGameSave(bytes, gameFile);
@@ -239,6 +250,21 @@ function checksumText(save) {
 
 function updateIntegrityLabels() {
   const save = state.save;
+  const hasCard = Boolean(state.card);
+  const hasChanges = Boolean((save && save.dirty) || (hasCard && state.card.modified));
+  if (!save) {
+    el.summaryIntegrity.textContent = hasCard ? "Memory card ready" : "No file loaded";
+    el.summaryIntegrity.classList.toggle("is-valid", hasCard);
+    el.summaryIntegrity.classList.remove("is-invalid");
+    el.checksumBadge.textContent = hasCard ? (hasChanges ? "UNSAVED CARD CHANGES" : "CARD READY") : "";
+    el.checksumBadge.classList.toggle("is-valid", hasCard && !hasChanges);
+    el.checksumBadge.classList.remove("is-invalid");
+    el.changeState.textContent = hasChanges ? "UNSAVED CHANGES" : "NO CHANGES";
+    el.changeState.classList.toggle("is-dirty", hasChanges);
+    el.download.disabled = !hasCard;
+    el.download.textContent = hasCard ? (hasChanges ? "Download edited .PS2 card" : "Download .PS2 card copy") : "Download .PSU copy";
+    return;
+  }
   const valid = save.checksum.valid;
   el.summaryIntegrity.textContent = valid ? "Valid CRC-32" : "Invalid checksum · read only";
   el.summaryIntegrity.classList.toggle("is-valid", valid);
@@ -246,14 +272,14 @@ function updateIntegrityLabels() {
   el.checksumBadge.textContent = checksumText(save);
   el.checksumBadge.classList.toggle("is-valid", valid && !save.dirty);
   el.checksumBadge.classList.toggle("is-invalid", !valid);
-  const hasChanges = save.dirty || (state.card && state.card.modified);
-  el.changeState.textContent = hasChanges ? "UNSAVED CHANGES" : "NO CHANGES";
-  el.changeState.classList.toggle("is-dirty", hasChanges);
-  el.download.disabled = !valid;
-  if (save.source && save.source.kind === "card") {
-    el.download.textContent = hasChanges ? "Download edited .PS2 card" : "Download .PS2 card copy";
+  const saveHasChanges = save.dirty || (state.card && state.card.modified);
+  el.changeState.textContent = saveHasChanges ? "UNSAVED CHANGES" : "NO CHANGES";
+  el.changeState.classList.toggle("is-dirty", saveHasChanges);
+  el.download.disabled = state.card ? false : !valid;
+  if (state.card) {
+    el.download.textContent = saveHasChanges ? "Download edited .PS2 card" : "Download .PS2 card copy";
   } else {
-    el.download.textContent = hasChanges ? "Download edited .PSU" : "Download .PSU copy";
+    el.download.textContent = saveHasChanges ? "Download edited .PSU" : "Download .PSU copy";
   }
 }
 
@@ -448,6 +474,8 @@ function renderMemoryCardPanel() {
     ? state.save.source.record.folderPath
     : "";
   el.cardSaveSelect.replaceChildren();
+  el.cardSaveSelect.disabled = state.cardSaves.length === 0;
+  el.cardSaveSelect.closest(".card-save-picker").classList.toggle("hidden", state.cardSaves.length === 0);
   state.cardSaves.forEach(function (record, index) {
     const option = document.createElement("option");
     option.value = String(index);
@@ -456,6 +484,72 @@ function renderMemoryCardPanel() {
     option.selected = record.folderPath === selectedPath;
     el.cardSaveSelect.appendChild(option);
   });
+  renderMemoryCardManager();
+}
+
+function renderMemoryCardManager() {
+  if (!state.card || !el.cardList) return;
+  state.cardDirectories = state.card.listSaveDirectories();
+  el.cardList.replaceChildren();
+  el.cardListSummary.textContent = state.cardDirectories.length + " item" +
+    (state.cardDirectories.length === 1 ? "" : "s") + " in the card root";
+  if (!state.cardDirectories.length) {
+    const empty = document.createElement("p");
+    empty.className = "card-list-empty";
+    empty.textContent = "This memory card has no save folders. Import a PSU save to add one.";
+    el.cardList.appendChild(empty);
+    return;
+  }
+  const ffxiiByPath = new Map(state.cardSaves.map((save, index) => [save.folderPath, { save: save, index: index }]));
+  for (const item of state.cardDirectories) {
+    const row = document.createElement("article");
+    row.className = "card-save-row";
+    const details = document.createElement("div");
+    details.className = "card-save-details";
+    const name = document.createElement("strong");
+    name.textContent = item.name;
+    const meta = document.createElement("span");
+    meta.textContent = item.isDirectory
+      ? item.fileCount + " file" + (item.fileCount === 1 ? "" : "s") + " · " + formatBytes(item.usedBytes) +
+        (item.nestedDirectories.length ? " · nested folders" : "")
+      : "File · " + formatBytes(item.usedBytes);
+    details.append(name, meta);
+    const badge = document.createElement("span");
+    badge.className = "card-save-badge";
+    const ffxii = ffxiiByPath.get(item.path);
+    if (ffxii) badge.textContent = ffxii.save.validChecksum ? "FFXII · CRC OK" : "FFXII · CRC invalid";
+    else badge.textContent = item.isDirectory ? "PS2 save folder" : "PS2 file";
+    details.appendChild(badge);
+    const actions = document.createElement("div");
+    actions.className = "card-save-actions";
+    if (ffxii) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "button button-secondary button-compact";
+      edit.dataset.action = "edit";
+      edit.dataset.index = String(ffxii.index);
+      edit.textContent = "Edit FFXII";
+      actions.appendChild(edit);
+    }
+    if (item.isDirectory && item.files.length && !item.nestedDirectories.length) {
+      const exportButton = document.createElement("button");
+      exportButton.type = "button";
+      exportButton.className = "button button-secondary button-compact";
+      exportButton.dataset.action = "export";
+      exportButton.dataset.name = item.name;
+      exportButton.textContent = "Export .PSU";
+      actions.appendChild(exportButton);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button-danger button-compact";
+    remove.dataset.action = "delete";
+    remove.dataset.name = item.name;
+    remove.textContent = "Delete";
+    actions.appendChild(remove);
+    row.append(details, actions);
+    el.cardList.appendChild(row);
+  }
 }
 
 function writeCurrentSaveToCard() {
@@ -489,6 +583,7 @@ function loadCardSave(index, commitPrevious) {
   state.selectedCharacter = "vaan";
   renderSave();
   el.cardSaveSelect.value = String(index);
+  if (commitPrevious !== false) selectTab("overview");
 }
 
 function inventoryCategoryById(id) {
@@ -742,6 +837,7 @@ function renderSave() {
   el.summaryRegion.textContent = save.archive.root.name;
   el.fileLabel.textContent = save.file.name;
   renderMemoryCardPanel();
+  setAvailableTabs();
   renderOverview();
   renderCharacter();
   renderInventory();
@@ -756,6 +852,54 @@ function renderSave() {
   }
 }
 
+function setAvailableTabs() {
+  document.querySelectorAll(".tab-button").forEach(function (button) {
+    const isCard = button.dataset.tab === "card";
+    button.classList.toggle("hidden", isCard ? !state.card : !state.save);
+  });
+  const active = document.querySelector(".tab-button.is-active");
+  if (state.card && !state.save) selectTab("card");
+  else if (!active || active.classList.contains("hidden")) selectTab("overview");
+}
+
+function renderCardOnly() {
+  if (!state.card) return;
+  el.welcome.classList.add("hidden");
+  el.editor.classList.remove("hidden");
+  el.saveSummary.classList.remove("hidden");
+  el.summaryFilename.textContent = state.sourceFile ? state.sourceFile.name : "PS2 memory card";
+  el.summaryRegion.textContent = "PS2 memory card";
+  el.fileLabel.textContent = state.sourceFile ? state.sourceFile.name : "PS2 memory card";
+  el.memoryCardPanel.classList.remove("hidden");
+  renderMemoryCardPanel();
+  setAvailableTabs();
+  updateIntegrityLabels();
+  showNotice("PS2 memory card opened. Import PSU saves, export save folders, delete entries, or download a complete card copy.", "success");
+}
+
+function refreshCardIndexes(preferredPath) {
+  if (!state.card) return;
+  state.cardSaves = state.card.findFfxiiSaves();
+  const directories = state.card.listSaveDirectories();
+  state.cardSaves.forEach(function (save) {
+    const directory = directories.find(function (item) { return item.path === save.folderPath; });
+    save.nestedDirectories = directory ? directory.nestedDirectories : [];
+  });
+  state.cardDirectories = directories;
+  if (state.save && state.save.source && state.save.source.kind === "card") {
+    const updatedRecord = state.cardSaves.find(function (record) {
+      return record.folderPath === state.save.source.record.folderPath && record.gameEntry.name === state.save.gameFile.name;
+    });
+    if (updatedRecord) state.save.source.record = updatedRecord;
+  }
+  renderMemoryCardPanel();
+  if (preferredPath) {
+    const index = state.cardSaves.findIndex(function (record) { return record.folderPath === preferredPath; });
+    if (index >= 0) el.cardSaveSelect.value = String(index);
+  }
+  updateIntegrityLabels();
+}
+
 async function loadFile(file) {
   if (!file) return;
   try {
@@ -763,17 +907,21 @@ async function loadFile(file) {
     if (PS2MemoryCard.isMemoryCard(bytes)) {
       const card = PS2MemoryCard.parse(bytes);
       const records = card.findFfxiiSaves();
-      if (!records.length) throw new Error("This memory card has no original NTSC-U Final Fantasy XII saves (BASLUS-20963). Other card data is left untouched.");
       state.card = card;
       state.cardSaves = records;
       state.sourceFile = file;
-      loadCardSave(0, false);
+      state.save = null;
+      refreshCardIndexes();
+      if (records.length) loadCardSave(0, false);
+      else renderCardOnly();
       return;
     }
+    const save = parseSave(bytes, file);
     state.card = null;
     state.cardSaves = [];
+    state.cardDirectories = [];
     state.sourceFile = file;
-    state.save = parseSave(bytes, file);
+    state.save = save;
     state.selectedCharacter = "vaan";
     renderSave();
   } catch (error) {
@@ -832,6 +980,10 @@ function startDownload(bytes, fileName) {
 }
 
 function downloadSave() {
+  if (state.card) {
+    downloadMemoryCardCopy();
+    return;
+  }
   if (!state.save || state.save.readOnly) return;
   const output = state.save.bytes.slice();
   const start = state.save.gameFile.dataOffset;
@@ -848,41 +1000,114 @@ function downloadSave() {
   state.save.bytes = output;
   state.save.checksum = inspectGameSave(output, state.save.gameFile);
   state.save.dirty = false;
-  if (state.save.source && state.save.source.kind === "card") {
-    try {
-      state.card.writeFile(state.save.source.record.gameEntry, output.slice(start, end));
-      const cardOutput = state.card.exportImage();
-      const verifiedCard = PS2MemoryCard.parse(cardOutput);
-      const verifiedSaves = verifiedCard.findFfxiiSaves();
-      const verifiedRecord = verifiedSaves.find(function (record) {
-        return record.folderPath === state.save.source.record.folderPath && record.gameEntry.name === state.save.gameFile.name;
-      });
-      if (!verifiedRecord || !verifiedRecord.validChecksum) {
-        throw new Error("The downloaded card copy failed its Final Fantasy XII checksum check.");
-      }
-      const fileName = outputCardFileName(state.save.file.name);
-      startDownload(cardOutput, fileName);
-      state.card = verifiedCard;
-      state.cardSaves = verifiedSaves;
-      state.save.source.record = verifiedRecord;
-      state.card.acceptExport(cardOutput);
-      renderMemoryCardPanel();
-      updateIntegrityLabels();
-      renderIntegrity();
-      showNotice("Download started: " + fileName + ". This is a complete PS2 memory card image with the edited FFXII save. The original card is unchanged.", "success");
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : "The edited card could not be validated. No file was downloaded.", "error");
-    }
-    return;
-  }
   const fileName = outputFileName(state.save.file.name);
   startDownload(output, fileName);
   updateIntegrityLabels();
   showNotice("Download started: " + fileName + ". In myMCpp, import this PSU into a full memory card image; the PSU is an individual save, not a card image. Check your browser's Downloads folder. The original file is unchanged.", "success");
 }
 
+function downloadMemoryCardCopy() {
+  if (!state.card) return;
+  try {
+    writeCurrentSaveToCard();
+    const output = state.card.exportImage();
+    const verifiedCard = PS2MemoryCard.parse(output);
+    const expectedItems = state.card.listSaveDirectories().map(function (item) { return item.name; }).sort();
+    const actualItems = verifiedCard.listSaveDirectories().map(function (item) { return item.name; }).sort();
+    if (expectedItems.length !== actualItems.length || expectedItems.some(function (name, index) { return name !== actualItems[index]; })) {
+      throw new Error("The exported card copy did not preserve the card directory. No file was downloaded.");
+    }
+    const verifiedSaves = verifiedCard.findFfxiiSaves();
+    const expectedValidSaves = state.cardSaves.filter(function (record) { return record.validChecksum; });
+    for (const record of expectedValidSaves) {
+      const match = verifiedSaves.find(function (candidate) {
+        return candidate.folderPath === record.folderPath && candidate.gameEntry.name === record.gameEntry.name;
+      });
+      if (!match || !match.validChecksum) throw new Error("The exported card copy failed an FFXII checksum check.");
+    }
+    const fileName = outputCardFileName(state.sourceFile ? state.sourceFile.name : "ps2-memory-card");
+    startDownload(output, fileName);
+    const selectedPath = state.save && state.save.source && state.save.source.kind === "card"
+      ? state.save.source.record.folderPath : "";
+    state.card = verifiedCard;
+    state.cardSaves = verifiedSaves;
+    state.card.acceptExport(output);
+    refreshCardIndexes(selectedPath);
+    if (selectedPath) {
+      const index = state.cardSaves.findIndex(function (record) { return record.folderPath === selectedPath; });
+      if (index >= 0) loadCardSave(index, false);
+      else { state.save = null; renderCardOnly(); }
+    } else {
+      state.save = null;
+      renderCardOnly();
+    }
+    showNotice("Download started: " + fileName + ". This is a complete PS2 memory card image. The original card file is unchanged.", "success");
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "The memory card copy could not be validated. No file was downloaded.", "error");
+  }
+}
+
+async function importPsuFile(file) {
+  if (!state.card || !file) return;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const archive = parseEmsArchive(bytes);
+    writeCurrentSaveToCard();
+    const imported = state.card.importPsu(archive, bytes);
+    const activePath = state.save && state.save.source && state.save.source.kind === "card"
+      ? state.save.source.record.folderPath : "";
+    refreshCardIndexes(activePath);
+    if (!state.save && imported && imported.ffxiiEntry) {
+      const index = state.cardSaves.findIndex(function (record) { return record.folderPath === imported.path; });
+      if (index >= 0) loadCardSave(index, true);
+    } else if (!state.save) renderCardOnly();
+    showNotice("Imported " + imported.name + " from " + file.name + ". Download a card copy to save the changes.", "success");
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "The PSU save could not be imported.", "error");
+  }
+}
+
+function exportPsuFolder(name) {
+  if (!state.card) return;
+  try {
+    writeCurrentSaveToCard();
+    const item = state.cardDirectories.find(function (entry) { return entry.name === name; });
+    if (!item || !item.isDirectory) throw new Error("The selected save folder is no longer on this card.");
+    const archive = state.card.createPsuArchive({
+      folderName: item.name,
+      directory: item.entry,
+      entries: item.files,
+      nestedDirectories: item.nestedDirectories
+    }, item.name);
+    const filename = item.name.replace(/[^a-zA-Z0-9_-]/g, "_") + ".psu";
+    startDownload(archive.bytes, filename);
+    showNotice("Download started: " + filename + ". This is an individual PSU save folder.", "success");
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "The save folder could not be exported.", "error");
+  }
+}
+
+function deleteCardFolder(name) {
+  if (!state.card || !window.confirm("Delete “" + name + "” and its files from this card copy? The original file on disk stays unchanged.")) return;
+  try {
+    writeCurrentSaveToCard();
+    const activePath = state.save && state.save.source && state.save.source.kind === "card"
+      ? state.save.source.record.folderPath : "";
+    state.card.deleteSaveDirectory(name);
+    refreshCardIndexes(activePath === "/" + name ? "" : activePath);
+    if (activePath === "/" + name) {
+      state.save = null;
+      if (state.cardSaves.length) loadCardSave(0, true);
+      else renderCardOnly();
+    }
+    showNotice("Deleted “" + name + "” from the in-browser card copy. Download a card copy to save the change.", "success");
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "The save could not be deleted.", "error");
+  }
+}
+
 function selectTab(tabName) {
-  const titles = { overview: "Overview", characters: "Characters", inventory: "Inventory", files: "Integrity" };
+  const titles = { overview: "Overview", characters: "Characters", inventory: "Inventory", files: "Integrity", card: "Memory card" };
   document.querySelectorAll(".tab-button").forEach(function (button) {
     const active = button.dataset.tab === tabName;
     button.classList.toggle("is-active", active);
@@ -901,6 +1126,19 @@ el.fileInput.addEventListener("change", function (event) {
   event.target.value = "";
 });
 el.download.addEventListener("click", downloadSave);
+el.importPsuButton.addEventListener("click", function () { el.importPsuInput.click(); });
+el.importPsuInput.addEventListener("change", function (event) {
+  importPsuFile(event.target.files && event.target.files[0]);
+  event.target.value = "";
+});
+el.cardDownload.addEventListener("click", downloadMemoryCardCopy);
+el.cardList.addEventListener("click", function (event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  if (button.dataset.action === "edit") loadCardSave(Number(button.dataset.index));
+  if (button.dataset.action === "export") exportPsuFolder(button.dataset.name);
+  if (button.dataset.action === "delete") deleteCardFolder(button.dataset.name);
+});
 el.cardSaveSelect.addEventListener("change", function (event) {
   const index = Number(event.target.value);
   if (Number.isInteger(index)) loadCardSave(index);

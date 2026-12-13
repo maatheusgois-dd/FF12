@@ -281,6 +281,24 @@ button:focus-visible, input:focus-visible, .drop-zone:focus-visible, a:focus-vis
 .memory-card-meta small { color: var(--muted); font-size: 0.7rem; }
 .card-save-picker { width: min(100%, 430px); display: grid; gap: var(--s2); color: var(--dim); font-size: 0.65rem; letter-spacing: 0.08em; }
 .card-save-picker select { width: 100%; min-width: 0; padding: 0.65rem 0.75rem; border: 1px solid var(--line); color: var(--ink); background: var(--panel-raised); font-size: 0.78rem; letter-spacing: normal; }
+.memory-card-manager { border: 1px solid var(--line); background: var(--panel); }
+.memory-card-manager-toolbar { min-height: 72px; padding: var(--s4) var(--s5); display: flex; align-items: center; justify-content: space-between; gap: var(--s4); border-bottom: 1px solid var(--line); }
+.memory-card-manager-toolbar > div:first-child { display: grid; gap: var(--s1); }
+.memory-card-manager-toolbar strong { font-size: 0.82rem; }
+.memory-card-manager-toolbar small { color: var(--muted); font-size: 0.7rem; }
+.memory-card-manager-actions, .card-save-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.button-compact { min-height: 34px; padding: 0 var(--s3); font-size: 0.7rem; }
+.button-danger { border-color: #5b3b39; color: #f0b0a9; background: transparent; }
+.button-danger:hover { border-color: #9b5a52; background: #2a1c1b; }
+.memory-card-list { max-height: 560px; overflow: auto; }
+.card-save-row { min-height: 82px; padding: var(--s4) var(--s5); display: flex; align-items: center; justify-content: space-between; gap: var(--s4); border-bottom: 1px solid var(--line-soft); }
+.card-save-row:last-child { border-bottom: 0; }
+.card-save-details { min-width: 0; display: grid; gap: var(--s1); }
+.card-save-details strong { overflow-wrap: anywhere; font-size: 0.82rem; }
+.card-save-details > span { color: var(--muted); font-size: 0.7rem; }
+.card-save-details .card-save-badge { color: var(--gold); font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.card-list-empty { margin: 0; padding: var(--s8) var(--s5); color: var(--muted); text-align: center; font-size: 0.8rem; }
+.memory-card-help { margin: 0; padding: var(--s4) var(--s5); border-top: 1px solid var(--line); color: var(--dim); font-size: 0.7rem; }
 .tab-nav { min-height: 48px; display: flex; gap: var(--s6); border-bottom: 1px solid var(--line); }
 .tab-button { padding: 0 var(--s2); position: relative; border: 0; color: var(--muted); background: transparent; cursor: pointer; font-size: 0.8rem; }
 .tab-button:hover { color: var(--ink); }
@@ -433,6 +451,11 @@ button:focus-visible, input:focus-visible, .drop-zone:focus-visible, a:focus-vis
   .memory-card-panel { align-items: stretch; flex-direction: column; padding: var(--s3); gap: var(--s3); }
   .card-save-picker { width: 100%; }
   .tab-nav { gap: var(--s3); }
+  .memory-card-manager-toolbar, .card-save-row { align-items: stretch; flex-direction: column; padding: var(--s3); }
+  .memory-card-manager-actions, .card-save-actions { width: 100%; }
+  .memory-card-manager-actions .button, .card-save-actions .button { flex: 1 1 auto; }
+  .card-save-actions .button-compact { min-height: 38px; }
+  .memory-card-help { padding: var(--s3); }
   .tab-button { padding: 0 var(--s1); font-size: 0.72rem; }
   .section-intro { display: block; }
   .section-intro p { margin-top: var(--s3); }

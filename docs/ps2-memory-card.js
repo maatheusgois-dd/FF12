@@ -20,6 +20,11 @@
     return bytes[offset] | (bytes[offset + 1] << 8);
   }
 
+  function write16(bytes, offset, value) {
+    bytes[offset] = value & 0xff;
+    bytes[offset + 1] = (value >>> 8) & 0xff;
+  }
+
   function read32(bytes, offset) {
     return (bytes[offset] | (bytes[offset + 1] << 8) |
       (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
@@ -129,6 +134,7 @@
       mode: read16(bytes, offset),
       length: read32(bytes, offset + 4),
       cluster: read32(bytes, offset + 16),
+      dirEntry: read32(bytes, offset + 20),
       name: decodeName(nameBytes)
     };
   }
@@ -172,6 +178,22 @@
     target.set(encodedName.subarray(0, 448), offset + 64);
   }
 
+  function writeCardEntry(target, offset, source, updates) {
+    const change = updates || {};
+    if (source && source.raw) target.set(source.raw, offset);
+    else target.fill(0, offset, offset + 512);
+    write16(target, offset, change.mode === undefined ? source.mode : change.mode);
+    write32(target, offset + 4, change.length === undefined ? source.length : change.length);
+    write32(target, offset + 16, change.cluster === undefined ? source.cluster : change.cluster);
+    write32(target, offset + 20, change.dirEntry === undefined ? source.dirEntry : change.dirEntry);
+    if (change.name !== undefined) {
+      target.fill(0, offset + 64, offset + 512);
+      const encoded = new TextEncoder().encode(change.name);
+      if (encoded.length > 448) throw new Error("A save name is too long for a PS2 directory entry.");
+      target.set(encoded, offset + 64);
+    }
+  }
+
   function MemoryCard(rawBytes) {
     this.rawBytes = rawBytes.slice();
     this.pageSize = PAGE_SIZE;
@@ -186,6 +208,8 @@
     this.data = null;
     this.baseData = null;
     this.fat = null;
+    this.fatTableClusters = [];
+    this.fatDirty = false;
     this.records = [];
     this.modified = false;
     this._parse();
@@ -238,6 +262,7 @@
 
     this.fat = new Uint32Array(this.allocEnd);
     this.fat.fill(CHAIN_MASK);
+    this.fatTableClusters = [];
     const entriesPerCluster = CLUSTER_SIZE / 4;
     let fatEntry = 0;
     for (let i = 0; i < 32 && fatEntry < this.fat.length; i += 1) {
@@ -247,6 +272,7 @@
       for (let j = 0; j < entriesPerCluster && fatEntry < this.fat.length; j += 1) {
         const fatCluster = read32(indirect, j * 4);
         if (fatCluster === 0 || fatCluster === END_OF_CHAIN) continue;
+        this.fatTableClusters.push(fatCluster);
         const table = this._cluster(fatCluster);
         for (let k = 0; k < entriesPerCluster && fatEntry < this.fat.length; k += 1) {
           this.fat[fatEntry] = read32(table, k * 4);
@@ -293,10 +319,239 @@
       const cluster = this._cluster(relativeCluster + this.allocOffset);
       for (let offset = 0; offset < CLUSTER_SIZE; offset += 512) {
         const entry = parseDirectoryEntry(cluster, offset);
-        if ((entry.mode & FLAG_EXISTS) && entry.name) entries.push(entry);
+        if ((entry.mode & FLAG_EXISTS) && entry.name) {
+          entry.slot = entries.length;
+          entries.push(entry);
+        }
       }
     }
     return entries;
+  };
+
+  MemoryCard.prototype._allocateClusters = function (count) {
+    if (count <= 0) return [];
+    const free = [];
+    for (let i = 0; i < this.fat.length && free.length < count; i += 1) {
+      if (this.fat[i] === CHAIN_MASK || this.fat[i] === 0) free.push(i);
+    }
+    if (free.length < count) throw new Error("There is not enough free space on this memory card.");
+    for (let i = 0; i < free.length; i += 1) {
+      this.fat[free[i]] = i + 1 < free.length ? (0x80000000 | free[i + 1]) >>> 0 : END_OF_CHAIN;
+    }
+    this.fatDirty = true;
+    return free;
+  };
+
+  MemoryCard.prototype._freeChain = function (start) {
+    if (start === END_OF_CHAIN || start === CHAIN_MASK) return;
+    const chain = this._chain(start);
+    for (const cluster of chain) this.fat[cluster] = CHAIN_MASK;
+    if (chain.length) this.fatDirty = true;
+  };
+
+  MemoryCard.prototype._writeFatToData = function () {
+    if (!this.fatDirty) return;
+    const entriesPerCluster = CLUSTER_SIZE / 4;
+    let fatEntry = 0;
+    for (const clusterId of this.fatTableClusters) {
+      const table = this._cluster(clusterId);
+      table.fill(0);
+      for (let i = 0; i < entriesPerCluster && fatEntry < this.fat.length; i += 1) {
+        write32(table, i * 4, this.fat[fatEntry]);
+        fatEntry += 1;
+      }
+    }
+    if (fatEntry < Math.min(this.fat.length, 256)) {
+      throw new Error("The memory card FAT table is too small to save these changes.");
+    }
+  };
+
+  MemoryCard.prototype._writeDirectory = function (startCluster, entries) {
+    const existing = this._chain(startCluster);
+    if (!existing.length) throw new Error("A memory card directory has no allocated cluster.");
+    const needed = Math.max(1, Math.ceil(entries.length / 2));
+    let chain = existing;
+    if (needed > chain.length) {
+      const extra = this._allocateClusters(needed - chain.length);
+      this.fat[chain[chain.length - 1]] = (0x80000000 | extra[0]) >>> 0;
+      chain = chain.concat(extra);
+    } else if (needed < chain.length) {
+      this.fat[chain[needed - 1]] = END_OF_CHAIN;
+      for (const clusterId of chain.slice(needed)) this.fat[clusterId] = CHAIN_MASK;
+      this.fatDirty = true;
+      chain = chain.slice(0, needed);
+    }
+    const rows = entries.map((entry) => Object.assign({}, entry));
+    if (rows[0] && rows[0].name === ".") rows[0].length = rows.length;
+    let index = 0;
+    for (const clusterId of chain) {
+      const block = this._cluster(clusterId + this.allocOffset);
+      block.fill(0);
+      for (let offset = 0; offset < CLUSTER_SIZE && index < rows.length; offset += 512) {
+        const row = rows[index];
+        writeCardEntry(block, offset, row, {
+          length: row.name === "." ? rows.length : row.length,
+          dirEntry: row.name !== "." && row.name !== ".." && (row.mode & FLAG_DIRECTORY) ? index : row.dirEntry
+        });
+        index += 1;
+      }
+      if (index >= rows.length) break;
+    }
+    rows.forEach((row, slot) => {
+      if (!(row.mode & FLAG_DIRECTORY) || row.name === "." || row.name === "..") return;
+      const childChain = this._chain(row.cluster);
+      if (!childChain.length) return;
+      const childDirectory = this._cluster(childChain[0] + this.allocOffset);
+      const childDot = parseDirectoryEntry(childDirectory, 0);
+      if (childDot.name === ".") {
+        writeCardEntry(childDirectory, 0, childDot, { cluster: startCluster, dirEntry: slot });
+      }
+    });
+    this.modified = true;
+  };
+
+  MemoryCard.prototype.listSaveDirectories = function () {
+    return this.readDirectory(this.rootCluster)
+      .filter((entry) => entry.name !== "." && entry.name !== "..")
+      .map((entry) => {
+        if (!(entry.mode & FLAG_DIRECTORY)) {
+          return {
+            name: entry.name, path: "/" + entry.name, entry: entry,
+            isDirectory: false, fileCount: 1, usedBytes: entry.length,
+            files: [entry], nestedDirectories: [], ffxiiEntry: null, validChecksum: false
+          };
+        }
+        let children = [];
+        try { children = this.readDirectory(entry.cluster); } catch (_error) { /* Show damaged folders for deletion. */ }
+        const files = children.filter((child) => (child.mode & FLAG_FILE));
+        const nestedDirectories = children.filter((child) => (child.mode & FLAG_DIRECTORY) && child.name !== "." && child.name !== "..");
+        const ffxiiEntry = files.find((child) => child.name.startsWith("BASLUS-20963")) || null;
+        let validChecksum = false;
+        if (ffxiiEntry) {
+          try { validChecksum = isFfxiiData(this.readFile(ffxiiEntry)); } catch (_error) { /* Keep the save listed as damaged. */ }
+        }
+        return {
+          name: entry.name, path: "/" + entry.name, entry: entry,
+          isDirectory: true, fileCount: files.length + nestedDirectories.length,
+          usedBytes: files.reduce((total, file) => total + file.length, 0),
+          files: files, nestedDirectories: nestedDirectories,
+          ffxiiEntry: ffxiiEntry, validChecksum: validChecksum
+        };
+      });
+  };
+
+  MemoryCard.prototype.importPsu = function (archive, bytes) {
+    if (!archive || !archive.root || !Array.isArray(archive.files) || !archive.files.length) {
+      throw new Error("This PSU archive does not contain a save folder and files.");
+    }
+    const rootName = archive.root.name;
+    const rootEntries = this.readDirectory(this.rootCluster);
+    if (!rootName || rootName === "." || rootName === ".." || /[^\x20-\x7e]/.test(rootName) || /[\\/\x00-\x1f]/.test(rootName) ||
+        new TextEncoder().encode(rootName).length > 32) {
+      throw new Error("The save folder name is not supported by this browser importer.");
+    }
+    if (rootEntries.some((entry) => entry.name === rootName)) throw new Error("A save named " + rootName + " already exists on this card.");
+    if (archive.files.some((file) => !file.name || file.name === "." || file.name === ".." || /[^\x20-\x7e]/.test(file.name) || /[\\/\x00-\x1f]/.test(file.name) ||
+        new TextEncoder().encode(file.name).length > 32)) {
+      throw new Error("This PSU contains a file name that is not supported by the browser importer.");
+    }
+    if (archive.files.some((file) => file.dataOffset < 0 || file.size < 0 || file.dataOffset + file.size > bytes.length)) {
+      throw new Error("This PSU contains file data outside the archive.");
+    }
+    const names = new Set();
+    for (const file of archive.files) {
+      if (names.has(file.name)) throw new Error("The PSU contains duplicate file names.");
+      names.add(file.name);
+    }
+    const oldData = this.data.slice();
+    const oldFat = this.fat.slice();
+    const oldModified = this.modified;
+    const oldFatDirty = this.fatDirty;
+    try {
+      const fileClusters = archive.files.map((file) => this._allocateClusters(Math.ceil(file.size / CLUSTER_SIZE)));
+      const directoryCluster = this._allocateClusters(1)[0];
+      const childRows = [];
+      const dot = archive.dot || { raw: null, mode: FLAG_DIRECTORY | FLAG_EXISTS | 0x0007, length: 2, cluster: this.rootCluster, dirEntry: rootEntries.length, name: "." };
+      const dotdot = archive.dotdot || { raw: null, mode: FLAG_DIRECTORY | FLAG_EXISTS | 0x0007, length: 0, cluster: 0, dirEntry: 0, name: ".." };
+      childRows.push(Object.assign({}, dot, { cluster: this.rootCluster, dirEntry: rootEntries.length, name: "." }));
+      childRows.push(Object.assign({}, dotdot, { cluster: 0, dirEntry: 0, name: ".." }));
+      archive.files.forEach((file, index) => {
+        let cursor = file.dataOffset;
+        for (const clusterId of fileClusters[index]) {
+          const block = this._cluster(clusterId + this.allocOffset);
+          block.fill(0);
+          const amount = Math.min(CLUSTER_SIZE, file.size - (cursor - file.dataOffset));
+          if (amount > 0) block.set(bytes.subarray(cursor, cursor + amount));
+          cursor += amount;
+        }
+        childRows.push(Object.assign({}, file.sourceEntry || {}, {
+          raw: file.raw || (file.sourceEntry && file.sourceEntry.raw) || null,
+          name: file.name,
+          mode: file.mode || (FLAG_FILE | FLAG_EXISTS | 0x0007),
+          length: file.size,
+          cluster: fileClusters[index].length ? fileClusters[index][0] : END_OF_CHAIN,
+          dirEntry: 0
+        }));
+      });
+      const folderEntry = {
+        raw: archive.root.raw || null,
+        name: rootName,
+        mode: archive.root.mode || (FLAG_DIRECTORY | FLAG_EXISTS | 0x0007),
+        length: childRows.length,
+        cluster: directoryCluster,
+        dirEntry: rootEntries.length
+      };
+      rootEntries.push(folderEntry);
+      this._writeDirectory(directoryCluster, childRows);
+      this._writeDirectory(this.rootCluster, rootEntries);
+      this.fatDirty = true;
+      const imported = this.listSaveDirectories().find((record) => record.name === rootName);
+      if (!imported) throw new Error("The imported save folder could not be reopened from the card.");
+      return imported;
+    } catch (error) {
+      this.data.set(oldData);
+      this.fat.set(oldFat);
+      this.modified = oldModified;
+      this.fatDirty = oldFatDirty;
+      throw error;
+    }
+  };
+
+  MemoryCard.prototype.deleteSaveDirectory = function (name) {
+    const rootEntries = this.readDirectory(this.rootCluster);
+    const target = rootEntries.find((entry) => entry.name === name && entry.name !== "." && entry.name !== "..");
+    if (!target) throw new Error("The selected save is no longer on this card.");
+    const oldData = this.data.slice();
+    const oldFat = this.fat.slice();
+    const oldModified = this.modified;
+    const oldFatDirty = this.fatDirty;
+    try {
+      const visited = new Set();
+      const releaseEntry = (entry) => {
+        if (entry.mode & FLAG_DIRECTORY) {
+          if (visited.has(entry.cluster)) throw new Error("This save folder contains a directory loop and cannot be safely deleted.");
+          visited.add(entry.cluster);
+          const children = this.readDirectory(entry.cluster);
+          for (const child of children) {
+            if (child.name !== "." && child.name !== "..") releaseEntry(child);
+          }
+          this._freeChain(entry.cluster);
+        } else if (entry.mode & FLAG_FILE) {
+          this._freeChain(entry.cluster);
+        }
+      };
+      releaseEntry(target);
+      const remaining = rootEntries.filter((entry) => entry !== target);
+      this._writeDirectory(this.rootCluster, remaining);
+      this.fatDirty = true;
+      return true;
+    } catch (error) {
+      this.data.set(oldData);
+      this.fat.set(oldFat);
+      this.modified = oldModified;
+      this.fatDirty = oldFatDirty;
+      throw error;
+    }
   };
 
   MemoryCard.prototype.readFile = function (entry) {
@@ -361,13 +616,17 @@
     return saves;
   };
 
-  MemoryCard.prototype.createPsuArchive = function (record) {
+  MemoryCard.prototype.createPsuArchive = function (record, rootNameOverride) {
+    if (record.nestedDirectories && record.nestedDirectories.length) {
+      throw new Error("This save contains nested directories; PSU export currently supports flat save folders only.");
+    }
     const files = record.entries;
     const rootLength = files.length + 2;
     let totalSize = 3 * 512;
     for (const entry of files) totalSize += 512 + Math.ceil(entry.length / CLUSTER_SIZE) * CLUSTER_SIZE;
     const bytes = new Uint8Array(totalSize);
-    makePsuEntry(bytes, 0, record.directory, FLAG_DIRECTORY | FLAG_EXISTS | 0x0007, rootLength, record.gameEntry.name);
+    const rootName = rootNameOverride || record.folderName || record.gameEntry.name;
+    makePsuEntry(bytes, 0, record.directory || record.entry, FLAG_DIRECTORY | FLAG_EXISTS | 0x0007, rootLength, rootName);
     makePsuEntry(bytes, 512, null, FLAG_DIRECTORY | FLAG_EXISTS | 0x0007, 0, ".");
     makePsuEntry(bytes, 1024, null, FLAG_DIRECTORY | FLAG_EXISTS | 0x0007, 0, "..");
     const archiveFiles = [];
@@ -380,7 +639,7 @@
       archiveFiles.push({ name: entry.name, size: entry.length, entryOffset: cursor, dataOffset: dataOffset, sourceEntry: entry });
       cursor = dataOffset + Math.ceil(entry.length / CLUSTER_SIZE) * CLUSTER_SIZE;
     }
-    return { bytes: bytes, archive: { root: { name: record.gameEntry.name, length: rootLength }, files: archiveFiles } };
+    return { bytes: bytes, archive: { root: { name: rootName, length: rootLength }, files: archiveFiles } };
   };
 
   MemoryCard.prototype.writeFile = function (entry, bytes) {
@@ -399,6 +658,7 @@
   };
 
   MemoryCard.prototype.exportImage = function () {
+    this._writeFatToData();
     const output = this.rawBytes.slice();
     for (let page = 0; page < this.pageCount; page += 1) {
       const logicalOffset = page * PAGE_SIZE;
@@ -426,6 +686,7 @@
     this.rawBytes = bytes.slice();
     this.baseData = this.data.slice();
     this.modified = false;
+    this.fatDirty = false;
   };
 
   MemoryCard.prototype.getInfo = function () {

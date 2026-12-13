@@ -24,6 +24,7 @@
         </div>
         <div class="toolbar">
           <input id="file-input" class="visually-hidden" type="file" accept=".psu,.ps2,.mcd,.mc2,.bin" aria-label="Choose a PS2 save or memory card image">
+          <input id="import-psu-input" class="visually-hidden" type="file" accept=".psu,.bin" aria-label="Choose a PSU save to import into the memory card">
           <button id="open-file" class="button button-secondary" type="button">Open file</button>
           <button id="download-save" class="button button-primary" type="button" disabled>Download .PSU copy</button>
         </div>
@@ -87,7 +88,26 @@
               <button class="tab-button" type="button" data-tab="characters" aria-selected="false">Characters</button>
               <button class="tab-button" type="button" data-tab="inventory" aria-selected="false">Inventory</button>
               <button class="tab-button" type="button" data-tab="files" aria-selected="false">Integrity</button>
+              <button class="tab-button hidden" type="button" data-tab="card" aria-selected="false">Memory card</button>
             </nav>
+
+            <section id="panel-card" class="tab-panel hidden" aria-labelledby="panel-title">
+              <div class="section-intro">
+                <div><span class="section-kicker">PS2 MEMORY CARD</span><h3>Save manager</h3></div>
+                <p>Import individual PSU saves, export folders, delete saves, or download a full card image.</p>
+              </div>
+              <div class="memory-card-manager">
+                <div class="memory-card-manager-toolbar">
+                  <div><strong>Card contents</strong><small id="memory-card-list-summary"></small></div>
+                  <div class="memory-card-manager-actions">
+                    <button id="import-psu" class="button button-secondary" type="button">Import .PSU</button>
+                    <button id="download-card" class="button button-primary" type="button">Download card copy</button>
+                  </div>
+                </div>
+                <div id="memory-card-list" class="memory-card-list" aria-live="polite"></div>
+                <p class="memory-card-help">The browser edits a copy in memory. It supports standard raw PS2 cards and flat PSU save folders. The original card file is never overwritten.</p>
+              </div>
+            </section>
 
             <section id="panel-overview" class="tab-panel" aria-labelledby="panel-title">
               <div class="section-intro">
